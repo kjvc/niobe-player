@@ -329,25 +329,25 @@ class NiobeMediaPipeline(
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(fmt, null, null, 0)
             codec.start()
-            audioTrack.play()
+            audioTrack?.play()
             audioClockActive.set(true)
 
             val info = MediaCodec.BufferInfo()
 
             while (running.get()) {
                 if (paused.get()) {
-                    if (audioTrack.playState == AudioTrack.PLAYSTATE_PLAYING) audioTrack.pause()
+                    if (audioTrack?.playState == AudioTrack.PLAYSTATE_PLAYING) audioTrack?.pause()
                     Thread.sleep(15)
                     continue
-                } else if (audioTrack.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                    audioTrack.play()
+                } else if (audioTrack?.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    audioTrack?.play()
                 }
 
                 val seekTarget = pendingAudioSeekUs.getAndSet(-1L)
                 if (seekTarget >= 0L) {
                     extractor.seekTo(seekTarget, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                     codec.flush()
-                    audioTrack.flush()
+                    audioTrack?.flush()
                     audioHeadPtsUs.set(seekTarget)
                 }
 
@@ -372,10 +372,10 @@ class NiobeMediaPipeline(
                     if (newRate != activeRate || newCh != activeCh) {
                         activeRate = newRate
                         activeCh = newCh
-                        audioTrack.stop()
-                        audioTrack.release()
+                        audioTrack?.stop()
+                        audioTrack?.release()
                         audioTrack = buildAudioTrack(activeRate, activeCh)
-                        audioTrack.play()
+                        audioTrack?.play()
                     }
                 } else if (outIdx >= 0) {
                     val outBuf = codec.getOutputBuffer(outIdx)
@@ -384,7 +384,7 @@ class NiobeMediaPipeline(
                         outBuf.limit(info.offset + info.size)
                         val pcm = ByteArray(info.size)
                         outBuf.get(pcm)
-                        audioTrack.write(pcm, 0, pcm.size)
+                        audioTrack?.write(pcm, 0, pcm.size)
                         audioHeadPtsUs.set(info.presentationTimeUs)
                     }
                     codec.releaseOutputBuffer(outIdx, false)
