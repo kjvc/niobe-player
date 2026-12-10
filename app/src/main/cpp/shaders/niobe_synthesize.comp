@@ -1,0 +1,87 @@
+#version 450
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(set = 0, binding = 0) uniform sampler2D uFrame0;
+layout(set = 0, binding = 1) uniform sampler2D uFrame1;
+layout(set = 0, binding = 2) uniform sampler2D uFlowFwd;
+layout(set = 0, binding = 3) uniform sampler2D uFlowBwd;
+layout(set = 0, binding = 4, rgba8) writeonly uniform image2D uOutFrame;
+layout(push_constant) uniform SynthParams {
+    ivec2 outSize;
+    vec2 flowGridSize;
+    float timestep;
+    float sceneCutScore;
+    float sceneCutThresh;
+    float casBase;
+    float casTemporalBoost;
+    int interpEnabled;
+    int sharpMode;
+} pc;
+float lumaOf(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+vec3 sampleFrame(sampler2D tex, vec2 uv) { return texture(tex, clamp(uv, vec2(0.0005), vec2(0.9995))).rgb; }
+float effectiveCasStrength() {
+    if (pc.sharpMode == 0) return 0.0;
+    float midCurve = clamp(4.0 * pc.timestep * (1.0 - pc.timestep), 0.0, 1.0);
+    if (pc.sharpMode == 1) return clamp(pc.casTemporalBoost * midCurve, 0.0, 0.36);
+    return clamp(pc.casBase + pc.casTemporalBoost * midCurve, 0.0, 0.92);
+}
+vec3 applyFusedCas(sampler2D targetTex, vec2 uv, vec3 centerRgb, vec2 invOutSize, float strength) {
+    if (strength <= 0.002) return centerRgb;
+    vec2 dx = vec2(invOutSize.x, 0.0), dy = vec2(0.0, invOutSize.y);
+    vec3 a = sampleFrame(targetTex, uv - dx - dy), b = sampleFrame(targetTex, uv - dy), c = sampleFrame(targetTex, uv + dx - dy);
+    vec3 d = sampleFrame(targetTex, uv - dx), f = sampleFrame(targetTex, uv + dx);
+    vec3 g = sampleFrame(targetTex, uv - dx + dy), h = sampleFrame(targetTex, uv + dy), i = sampleFrame(targetTex, uv + dx + dy);
+    vec3 mnRGB = min(min(min(d, centerRgb), min(f, b)), h);
+    mnRGB += min(mnRGB, min(min(a, c), min(g, i)));
+    vec3 mxRGB = max(max(max(d, centerRgb), max(f, b)), h);
+    mxRGB += max(mxRGB, max(max(a, c), max(g, i)));
+    vec3 ampRGB = sqrt(clamp(min(mnRGB, 2.0 - mxRGB) / max(mxRGB, vec3(1e-5)), 0.0, 1.0));
+    float peak = -1.0 / mix(8.0, 5.0, clamp(strength, 0.0, 1.0));
+    vec3 wRGB = ampRGB * peak;
+    vec3 sharp = clamp(((b + d + f + h) * wRGB + centerRgb) / (1.0 + 4.0 * wRGB), 0.0, 1.0);
+    float delta = clamp(lumaOf(sharp) - lumaOf(centerRgb), -0.15, 0.15);
+    return clamp(centerRgb + vec3(delta), 0.0, 1.0);
+}
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= pc.outSize.x || gid.y >= pc.outSize.y) return;
+    vec2 invOut = 1.0 / vec2(pc.outSize);
+    vec2 uv = (vec2(gid) + 0.5) * invOut;
+    float t = clamp(pc.timestep, 0.0, 1.0);
+    float casS = effectiveCasStrength();
+    vec3 rgbOut;
+    if (pc.interpEnabled == 0 || t <= 0.002) {
+        vec3 base = sampleFrame(uFrame0, uv);
+        rgbOut = (casS > 0.002) ? applyFusedCas(uFrame0, uv, base, invOut, casS) : base;
+    } else if (t >= 0.998) {
+        vec3 base = sampleFrame(uFrame1, uv);
+        rgbOut = (casS > 0.002) ? applyFusedCas(uFrame1, uv, base, invOut, casS) : base;
+    } else if (pc.sceneCutScore >= pc.sceneCutThresh) {
+        rgbOut = (t >= 0.5) ? sampleFrame(uFrame1, uv) : sampleFrame(uFrame0, uv);
+    } else {
+        vec2 invFlowGrid = 1.0 / max(pc.flowGridSize, vec2(1.0));
+        vec2 vFwdUv = texture(uFlowFwd, uv).rg * invFlowGrid;
+        vec2 vBwdUv = texture(uFlowBwd, uv).rg * invFlowGrid;
+        vec2 fwdAtTarget = texture(uFlowFwd, clamp(uv + vFwdUv, vec2(0.0), vec2(1.0))).rg * invFlowGrid;
+        float fwdErr = length(vFwdUv + fwdAtTarget);
+        float occWeight = 1.0 - smoothstep(0.004, 0.024, fwdErr);
+        vec2 uv0 = uv - vFwdUv * t;
+        vec2 uv1 = uv + vBwdUv * (1.0 - t);
+        vec3 c0 = sampleFrame(uFrame0, uv0);
+        vec3 c1 = sampleFrame(uFrame1, uv1);
+        float blendT = mix(t, 0.5, 0.25 * (1.0 - occWeight));
+        vec3 interpRgb = mix(c0, c1, blendT);
+        if (casS > 0.002) {
+            vec2 dx = vec2(invOut.x, 0.0), dy = vec2(0.0, invOut.y);
+            vec3 nL = mix(sampleFrame(uFrame0, uv0 - dx), sampleFrame(uFrame1, uv1 - dx), blendT);
+            vec3 nR = mix(sampleFrame(uFrame0, uv0 + dx), sampleFrame(uFrame1, uv1 + dx), blendT);
+            vec3 nU = mix(sampleFrame(uFrame0, uv0 - dy), sampleFrame(uFrame1, uv1 - dy), blendT);
+            vec3 nD = mix(sampleFrame(uFrame0, uv0 + dy), sampleFrame(uFrame1, uv1 + dy), blendT);
+            float eL = lumaOf(interpRgb);
+            float avgCross = 0.25 * (lumaOf(nL) + lumaOf(nR) + lumaOf(nU) + lumaOf(nD));
+            float detailDelta = clamp((eL - avgCross) * (casS * 1.35), -0.14, 0.14);
+            interpRgb = clamp(interpRgb + vec3(detailDelta), 0.0, 1.0);
+        }
+        rgbOut = interpRgb;
+    }
+    imageStore(uOutFrame, gid, vec4(rgbOut, 1.0));
+}

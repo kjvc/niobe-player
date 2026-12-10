@@ -13,11 +13,10 @@ android {
         applicationId = "com.niobe.player"
         minSdk = 31
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-alpha-s12p"
+        versionCode = 2
+        versionName = "0.2.0-alpha-s12p-flow"
 
         ndk {
-            // Exclusive 64-bit ARMv9 / Mali-G1 Ultra MC12 build
             abiFilters += listOf("arm64-v8a")
         }
 

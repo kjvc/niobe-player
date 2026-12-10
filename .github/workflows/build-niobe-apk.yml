@@ -1,4 +1,4 @@
-name: Build Niobe Player v0.1-alpha (S12+ ARM64 APK)
+name: Build Niobe Player v0.2-alpha (S12+ ARM64 APK)
 
 on:
   push:
@@ -37,19 +37,19 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - name: Compile Vulkan Shaders, Native C++20 Engine & Debug APK
+      - name: Compile Vulkan Compute & Display Shaders, C++20 Engine & Debug APK
         run: |
           gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Stage Niobe Player APK
+      - name: Stage Niobe Player Phase 2 APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/NiobePlayer-v0.1-alpha-arm64.apk
-          ls -lh dist/NiobePlayer-v0.1-alpha-arm64.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/NiobePlayer-v0.2-alpha-arm64.apk
+          ls -lh dist/NiobePlayer-v0.2-alpha-arm64.apk
 
       - name: Upload Installable ARM64 APK
         uses: actions/upload-artifact@v4
         with:
-          name: NiobePlayer-v0.1-alpha-arm64
-          path: dist/NiobePlayer-v0.1-alpha-arm64.apk
+          name: NiobePlayer-v0.2-alpha-arm64
+          path: dist/NiobePlayer-v0.2-alpha-arm64.apk
           if-no-files-found: error

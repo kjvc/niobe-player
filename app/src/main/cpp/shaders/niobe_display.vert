@@ -1,8 +1,5 @@
 #version 450
-
 layout(location = 0) out vec2 outUv;
-
-// Full-screen triangle with zero vertex buffers
 void main() {
     vec2 pos = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
     outUv = pos;
