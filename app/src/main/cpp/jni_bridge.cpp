@@ -54,10 +54,7 @@ JNIEXPORT jstring JNICALL Java_com_niobe_player_engine_NativeNiobeEngine_nativeG
     auto s = engine->getTelemetry();
     char buf[720];
     std::snprintf(buf, sizeof(buf),
-        "{"gpu":"%s","vk":"%u.%u.%u","extFmt":"0x%llx","
-        ""vw":%u,"vh":%u,"sw":%u,"sh":%u,"targetFps":%d,"
-        ""frameMs":%.2f,"flowMs":%.2f,"fps":%.1f,"frames":%llu,"
-        ""cutScore":%.3f,"cuts":%llu,"zeroCopy":%s,"flowValid":%s}",
+        R"({"gpu":"%s","vk":"%u.%u.%u","extFmt":"0x%llx","vw":%u,"vh":%u,"sw":%u,"sh":%u,"targetFps":%d,"frameMs":%.2f,"flowMs":%.2f,"fps":%.1f,"frames":%llu,"cutScore":%.3f,"cuts":%llu,"zeroCopy":%s,"flowValid":%s})",
         s.gpuName.c_str(), s.apiVersionMajor, s.apiVersionMinor, s.apiVersionPatch,
         static_cast<unsigned long long>(s.externalFormatId),
         s.videoWidth, s.videoHeight, s.surfaceWidth, s.surfaceHeight,
