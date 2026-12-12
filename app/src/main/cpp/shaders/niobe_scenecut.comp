@@ -1,0 +1,44 @@
+#version 450
+
+precision mediump float;
+precision mediump sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uLumaPrev;
+layout(set = 0, binding = 1) uniform sampler2D uLumaCurr;
+layout(std430, set = 0, binding = 2) buffer SceneCutBuf {
+    uint sumDiff;
+    uint pixelCount;
+} uSceneCut;
+
+layout(push_constant) uniform CutParams {
+    ivec2 size;
+} pc;
+
+shared uint sBlockSum;
+shared uint sBlockCount;
+
+void main() {
+    if (gl_LocalInvocationIndex == 0u) {
+        sBlockSum = 0u;
+        sBlockCount = 0u;
+    }
+    barrier();
+
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x < pc.size.x && gid.y < pc.size.y) {
+        highp vec2 uv = (vec2(gid) + 0.5) / vec2(pc.size);
+        float y0 = texture(uLumaPrev, uv).r;
+        float y1 = texture(uLumaCurr, uv).r;
+        uint diff8 = uint(clamp(abs(y0 - y1) * 255.0 + 0.5, 0.0, 255.0));
+        atomicAdd(sBlockSum, diff8);
+        atomicAdd(sBlockCount, 1u);
+    }
+    barrier();
+
+    if (gl_LocalInvocationIndex == 0u) {
+        atomicAdd(uSceneCut.sumDiff, sBlockSum);
+        atomicAdd(uSceneCut.pixelCount, sBlockCount);
+    }
+}

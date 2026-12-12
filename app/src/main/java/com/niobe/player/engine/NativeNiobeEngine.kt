@@ -43,6 +43,8 @@ data class VulkanTelemetry(
     val flowMs: Float = 0f,
     val presentFps: Float = 0f,
     val renderedFrames: Long = 0L,
+    val sceneCutScore: Float = 0f,
+    val sceneCutCount: Long = 0L,
     val zeroCopyActive: Boolean = false,
     val flowValid: Boolean = false
 )
@@ -75,6 +77,7 @@ class NativeNiobeEngine {
                 surfaceHeight = j.optInt("sh", 0), activeTargetFps = j.optInt("targetFps", 120),
                 frameMs = j.optDouble("frameMs", 0.0).toFloat(), flowMs = j.optDouble("flowMs", 0.0).toFloat(),
                 presentFps = j.optDouble("fps", 0.0).toFloat(), renderedFrames = j.optLong("frames", 0L),
+                sceneCutScore = j.optDouble("cutScore", 0.0).toFloat(), sceneCutCount = j.optLong("cuts", 0L),
                 zeroCopyActive = j.optBoolean("zeroCopy", false), flowValid = j.optBoolean("flowValid", false)
             )
         } catch (_: Exception) { VulkanTelemetry() }

@@ -1,7 +1,6 @@
 package com.niobe.player
 
 import android.content.Context
-import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -71,7 +70,7 @@ class MainActivity : ComponentActivity() {
         val powerMgr = getSystemService(Context.POWER_SERVICE) as PowerManager
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = NiobeCyan, background = TrueBlack)) {
-                NiobePhase2Screen(metaState.value, positionUsState.value, isPlayingState.value, powerMgr, vulkanEngine,
+                NiobePhase3Screen(metaState.value, positionUsState.value, isPlayingState.value, powerMgr, vulkanEngine,
                     { activeSurfaceRef.value = it }, { applySurfaceRefreshRate(activeSurfaceRef.value, it) },
                     { pipeline.start(it, resolveFileName(it)) }, { pipeline.togglePause() }, { pipeline.seekToUs(it) }, { pipeline.setTargetFps(it) })
             }
@@ -106,7 +105,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun NiobePhase2Screen(
+private fun NiobePhase3Screen(
     meta: PlaybackMeta, positionUs: Long, isPlaying: Boolean, powerManager: PowerManager, vulkanEngine: NativeNiobeEngine,
     onSurfaceReady: (Surface) -> Unit, onApplyRefreshLock: (Int) -> Unit, onLoadVideo: (Uri) -> Unit,
     onTogglePlayPause: () -> Unit, onSeekUs: (Long) -> Unit, onTargetFpsChanged: (Int) -> Unit
@@ -157,25 +156,25 @@ private fun NiobePhase2Screen(
         )
         if (meta.width == 0) {
             Column(modifier = Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("NIOBE PLAYER // PHASE 2 FLOW", color = NiobeCyan, fontSize = 26.sp, fontWeight = FontWeight.Black, letterSpacing = 2.5.sp)
+                Text("NIOBE PLAYER // PHASE 3 FP16", color = NiobeCyan, fontSize = 26.sp, fontWeight = FontWeight.Black, letterSpacing = 2.5.sp)
                 Spacer(Modifier.height(6.dp))
-                Text("60 / 80 / 120 FPS Vulkan Optical Flow • Retain & Add Sharpness • OLED Grade", color = Color(0xFF90A4C4), fontSize = 13.sp)
+                Text("60 / 80 / 120 FPS Optical Flow • GPU Scene-Cut Guard • Shadow-Safe CAS", color = Color(0xFF90A4C4), fontSize = 13.sp)
                 Spacer(Modifier.height(20.dp))
                 Button(onClick = { openVideoLauncher.launch(arrayOf("video/*")) }, colors = ButtonDefaults.buttonColors(containerColor = NiobeCyan, contentColor = TrueBlack), shape = RoundedCornerShape(12.dp)) {
-                    Icon(Icons.Default.FolderOpen, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("LOAD LOCAL / microSD VIDEO", fontWeight = FontWeight.Black)
+                    Icon(Icons.Default.FolderOpen, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("LOAD LOCAL VIDEO", fontWeight = FontWeight.Black)
                 }
             }
         }
         if (showHud) {
-            Column(modifier = Modifier.align(Alignment.TopStart).padding(12.dp).width(305.dp).clip(RoundedCornerShape(12.dp)).background(HudGlass).border(1.dp, NiobeBorder, RoundedCornerShape(12.dp)).padding(10.dp)) {
+            Column(modifier = Modifier.align(Alignment.TopStart).padding(12.dp).width(316.dp).clip(RoundedCornerShape(12.dp)).background(HudGlass).border(1.dp, NiobeBorder, RoundedCornerShape(12.dp)).padding(10.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("NIOBE v0.2 // FLOW HUD", color = NiobeCyan, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                    Text("NIOBE v0.3 // FP16 HUD", color = NiobeCyan, fontSize = 11.sp, fontWeight = FontWeight.Black)
                     Text(if (telemetry.flowValid) "FLOW ACTIVE" else if (telemetry.zeroCopyActive) "ZERO-COPY AHB" else "STANDBY", color = if (telemetry.flowValid || telemetry.zeroCopyActive) NiobeGreen else NiobeGold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(3.dp))
                 Text("${telemetry.gpu} (VK ${telemetry.vulkanApi})", color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                 Text("SRC: ${meta.width}x${meta.height} ${meta.codecMime} @ ${"%.1f".format(meta.sourceFps)}fps -> ${tuning.targetFps.label}", color = Color(0xFFB0C4DE), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                Text("FMT: ${telemetry.extFmtHex} • FLOW: ${"%.2f".format(telemetry.flowMs)}ms • THERM: $thermalLabel", color = NiobeGold, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                Text("FLOW: ${"%.2f".format(telemetry.flowMs)}ms • CUTS: ${telemetry.sceneCutCount} (${"%.2f".format(telemetry.sceneCutScore)}) • $thermalLabel", color = NiobeGold, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                 Spacer(Modifier.height(5.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("SYNTH: ${"%.2f".format(telemetry.frameMs)} ms", color = NiobeCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)

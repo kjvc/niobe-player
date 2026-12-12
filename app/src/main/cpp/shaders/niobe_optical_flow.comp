@@ -1,47 +1,73 @@
 #version 450
+
+precision mediump float;
+precision mediump sampler2D;
+
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
 layout(set = 0, binding = 0) uniform sampler2D uLumaA;
 layout(set = 0, binding = 1) uniform sampler2D uLumaB;
 layout(set = 0, binding = 2) uniform sampler2D uCoarseFlow;
 layout(set = 0, binding = 3, rg16f) writeonly uniform image2D uOutFlow;
+
 layout(push_constant) uniform FlowParams {
     ivec2 size;
     int hasCoarseGuess;
     int flowScale;
     float maxStepPx;
 } pc;
-float lumaAt(sampler2D tex, vec2 px, vec2 invSize) {
+
+float lumaAt(sampler2D tex, highp vec2 px, highp vec2 invSize) {
     return texture(tex, clamp((px + 0.5) * invSize, vec2(0.001), vec2(0.999))).r;
 }
+
 void main() {
     ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
     if (gid.x >= pc.size.x || gid.y >= pc.size.y) return;
-    vec2 invSize = 1.0 / vec2(pc.size);
-    vec2 p = vec2(gid);
-    vec2 flow = vec2(0.0);
+
+    highp vec2 invSize = 1.0 / vec2(pc.size);
+    highp vec2 p = vec2(gid);
+    highp vec2 flow = vec2(0.0);
+
     if (pc.hasCoarseGuess != 0) {
         flow = texture(uCoarseFlow, clamp((p + 0.5) * invSize, vec2(0.001), vec2(0.999))).rg * 2.0;
     }
+
+    // 2-pass Lucas-Kanade refinement; FP16 luma/gradients, FP32 tensor solve
     for (int iter = 0; iter < 2; ++iter) {
-        float ixx = 1e-4, ixy = 0.0, iyy = 1e-4, ixt = 0.0, iyt = 0.0;
+        highp float ixx = 1e-4, ixy = 0.0, iyy = 1e-4, ixt = 0.0, iyt = 0.0;
         for (int dy = -1; dy <= 1; ++dy) {
             for (int dx = -1; dx <= 1; ++dx) {
-                vec2 q = p + vec2(float(dx), float(dy));
+                highp vec2 q = p + vec2(float(dx), float(dy));
                 float a0 = lumaAt(uLumaA, q, invSize);
-                float gx = 0.5 * (lumaAt(uLumaA, q + vec2(1.0, 0.0), invSize) - lumaAt(uLumaA, q - vec2(1.0, 0.0), invSize));
-                float gy = 0.5 * (lumaAt(uLumaA, q + vec2(0.0, 1.0), invSize) - lumaAt(uLumaA, q - vec2(0.0, 1.0), invSize));
+                float gx = 0.5 * (lumaAt(uLumaA, q + vec2(1.0, 0.0), invSize) -
+                                  lumaAt(uLumaA, q - vec2(1.0, 0.0), invSize));
+                float gy = 0.5 * (lumaAt(uLumaA, q + vec2(0.0, 1.0), invSize) -
+                                  lumaAt(uLumaA, q - vec2(0.0, 1.0), invSize));
                 float b1 = lumaAt(uLumaB, q + flow * float(pc.flowScale), invSize);
                 float it = b1 - a0;
-                ixx += gx * gx; ixy += gx * gy; iyy += gy * gy;
-                ixt += gx * it; iyt += gy * it;
+
+                ixx += gx * gx;
+                ixy += gx * gy;
+                iyy += gy * gy;
+                ixt += gx * it;
+                iyt += gy * it;
             }
         }
-        float det = max(ixx * iyy - ixy * ixy, 1e-4);
-        vec2 delta = clamp(vec2(-(iyy * ixt - ixy * iyt) / det, -(ixx * iyt - ixy * ixt) / det), vec2(-pc.maxStepPx), vec2(pc.maxStepPx));
+        highp float det = max(ixx * iyy - ixy * ixy, 1e-4);
+        highp vec2 delta = clamp(
+            vec2(-(iyy * ixt - ixy * iyt) / det, -(ixx * iyt - ixy * ixt) / det),
+            vec2(-pc.maxStepPx),
+            vec2(pc.maxStepPx)
+        );
         flow += delta;
     }
-    float maxMag = max(float(pc.size.x), float(pc.size.y)) * 0.25;
-    float mag = length(flow);
-    if (mag > maxMag && mag > 1e-5) flow *= (maxMag / mag);
+
+    highp float maxMag = max(float(pc.size.x), float(pc.size.y)) * 0.25;
+    highp float mag = length(flow);
+    if (mag > maxMag && mag > 1e-5) {
+        flow *= (maxMag / mag);
+    }
+
     imageStore(uOutFlow, gid, vec4(flow, 0.0, 1.0));
 }

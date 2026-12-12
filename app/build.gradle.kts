@@ -13,8 +13,8 @@ android {
         applicationId = "com.niobe.player"
         minSdk = 31
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0-alpha-s12p-flow"
+        versionCode = 3
+        versionName = "0.3.0-alpha-s12p-fp16"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -38,6 +38,16 @@ android {
         }
     }
 
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("niobe-debug.keystore")
+            storePassword = System.getenv("NIOBE_STORE_PASS") ?: "niobe120fps"
+            keyAlias = System.getenv("NIOBE_KEY_ALIAS") ?: "niobedebug"
+            keyPassword = System.getenv("NIOBE_KEY_PASS") ?: "niobe120fps"
+            storeType = "PKCS12"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -45,6 +55,7 @@ android {
         }
         debug {
             isDebuggable = true
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 

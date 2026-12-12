@@ -38,11 +38,12 @@ struct DisplayPushParams {
 };
 
 struct PyramidPushParams { int32_t dstW; int32_t dstH; int32_t isInitialFromColor; };
+struct CutPushParams { int32_t w; int32_t h; };
 struct FlowPushParams { int32_t w; int32_t h; int32_t hasCoarseGuess; int32_t flowScale; float maxStepPx; };
 struct SynthPushParams {
     int32_t outW; int32_t outH;
     float flowGridW; float flowGridH;
-    float timestep; float sceneCutScore; float sceneCutThresh;
+    float timestep; float sceneCutThresh;
     float casBase; float casTemporalBoost;
     int32_t interpEnabled; int32_t sharpMode;
 };
@@ -54,7 +55,9 @@ struct TelemetrySnapshot {
     uint32_t videoWidth = 0, videoHeight = 0, surfaceWidth = 0, surfaceHeight = 0;
     int32_t activeTargetFps = 120;
     float lastFrameMs = 0.0f, lastFlowMs = 0.0f, presentFps = 0.0f;
+    float sceneCutScore = 0.0f;
     uint64_t renderedFrames = 0;
+    uint64_t sceneCutCount = 0;
     bool zeroCopyActive = false, flowValid = false;
 };
 
@@ -104,6 +107,8 @@ public:
 private:
     static constexpr int kPyrLevels = 3;
     static constexpr int kRingSlots = 2;
+    static constexpr float kSceneCutThreshold = 0.18f;
+
     bool createInstanceAndDevice();
     bool createSwapchain(int width, int height);
     void destroySwapchain();
@@ -124,6 +129,7 @@ private:
                                VkImageLayout oldLayout, VkImageLayout newLayout,
                                VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage,
                                VkAccessFlags srcAccess, VkAccessFlags dstAccess);
+
     std::mutex mutex_;
     ANativeWindow* window_ = nullptr;
     VkInstance instance_ = VK_NULL_HANDLE;
@@ -132,6 +138,7 @@ private:
     VkQueue graphicsQueue_ = VK_NULL_HANDLE;
     uint32_t graphicsQueueFamily_ = 0;
     PFN_vkGetAndroidHardwareBufferPropertiesANDROID fpGetAhbProps_ = nullptr;
+
     VkSurfaceKHR surface_ = VK_NULL_HANDLE;
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     VkFormat swapchainFormat_ = VK_FORMAT_R8G8B8A8_UNORM;
@@ -147,6 +154,7 @@ private:
     VkFence inFlightFence_ = VK_NULL_HANDLE;
     VkSampler linearSampler_ = VK_NULL_HANDLE;
     VkSampler nearestSampler_ = VK_NULL_HANDLE;
+
     bool displayPipelineReady_ = false;
     uint64_t activeExternalFormat_ = 0;
     VkFormat activeVkFormat_ = VK_FORMAT_UNDEFINED;
@@ -157,30 +165,44 @@ private:
     VkDescriptorPool ahbDescPool_ = VK_NULL_HANDLE;
     VkPipelineLayout displayPipelineLayout_ = VK_NULL_HANDLE;
     VkPipeline displayPipeline_ = VK_NULL_HANDLE;
+
     bool computeReady_ = false;
     int32_t flowBaseW_ = 0, flowBaseH_ = 0, synthW_ = 0, synthH_ = 0;
-    float latestSceneCutScore_ = 0.0f;
     bool hasValidFlow_ = false;
+
     VkDescriptorPool computeDescPool_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout pyrDescLayout_ = VK_NULL_HANDLE;
     VkPipelineLayout pyrPipelineLayout_ = VK_NULL_HANDLE;
     VkPipeline pyrPipeline_ = VK_NULL_HANDLE;
+
+    VkDescriptorSetLayout cutDescLayout_ = VK_NULL_HANDLE;
+    VkPipelineLayout cutPipelineLayout_ = VK_NULL_HANDLE;
+    VkPipeline cutPipeline_ = VK_NULL_HANDLE;
+    VkDescriptorSet cutDescSet_ = VK_NULL_HANDLE;
+    VkBuffer sceneCutBuf_ = VK_NULL_HANDLE;
+    VkDeviceMemory sceneCutMem_ = VK_NULL_HANDLE;
+    uint32_t* sceneCutMapped_ = nullptr;
+
     VkDescriptorSetLayout flowDescLayout_ = VK_NULL_HANDLE;
     VkPipelineLayout flowPipelineLayout_ = VK_NULL_HANDLE;
     VkPipeline flowPipeline_ = VK_NULL_HANDLE;
+
     VkDescriptorSetLayout synthDescLayout_ = VK_NULL_HANDLE;
     VkPipelineLayout synthPipelineLayout_ = VK_NULL_HANDLE;
     VkPipeline synthPipeline_ = VK_NULL_HANDLE;
     VkDescriptorSet synthDescSet_ = VK_NULL_HANDLE;
+
     PyramidLevel pyr0_[kPyrLevels];
     PyramidLevel pyr1_[kPyrLevels];
     FlowField flowFwd_[kPyrLevels];
     FlowField flowBwd_[kPyrLevels];
+
     VkImage synthOutImage_ = VK_NULL_HANDLE;
     VkDeviceMemory synthOutMemory_ = VK_NULL_HANDLE;
     VkImageView synthOutStorageView_ = VK_NULL_HANDLE;
     VkImageView synthOutSampleView_ = VK_NULL_HANDLE;
     VkDescriptorSet synthDisplayDescSet_ = VK_NULL_HANDLE;
+
     ImportedAhbFrame frameRing_[kRingSlots];
     int currSlot_ = -1, prevSlot_ = -1;
     RenderTuning tuning_{};

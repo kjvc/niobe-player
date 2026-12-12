@@ -54,9 +54,9 @@ bool NiobeVulkanEngine::createInstanceAndDevice() {
     if (device_ != VK_NULL_HANDLE) return true;
     VkApplicationInfo appInfo{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     appInfo.pApplicationName = "NiobePlayer";
-    appInfo.applicationVersion = VK_MAKE_VERSION(0, 2, 0);
-    appInfo.pEngineName = "NiobeFlowEngine";
-    appInfo.engineVersion = VK_MAKE_VERSION(0, 2, 0);
+    appInfo.applicationVersion = VK_MAKE_VERSION(0, 3, 0);
+    appInfo.pEngineName = "NiobeFlowEngineFP16";
+    appInfo.engineVersion = VK_MAKE_VERSION(0, 3, 0);
     appInfo.apiVersion = VK_API_VERSION_1_1;
     const char* instExts[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};
     VkInstanceCreateInfo instInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
@@ -106,7 +106,7 @@ bool NiobeVulkanEngine::createInstanceAndDevice() {
     qInfo.queueFamilyIndex = graphicsQueueFamily_;
     qInfo.queueCount = 1;
     qInfo.pQueuePriorities = &qPriority;
-    VkDeviceCreateInfo devInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    VkDeviceCreateInfo devInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     devInfo.pNext = &ycbcrFeat;
     devInfo.queueCreateInfoCount = 1;
     devInfo.pQueueCreateInfos = &qInfo;
@@ -353,16 +353,31 @@ void NiobeVulkanEngine::destroyComputeResources() {
         destroyStorageImage2D(flowBwd_[i].image, flowBwd_[i].memory, flowBwd_[i].storageView, flowBwd_[i].sampleView);
     }
     destroyStorageImage2D(synthOutImage_, synthOutMemory_, synthOutStorageView_, synthOutSampleView_);
+
+    if (sceneCutMapped_) { vkUnmapMemory(device_, sceneCutMem_); sceneCutMapped_ = nullptr; }
+    if (sceneCutBuf_) vkDestroyBuffer(device_, sceneCutBuf_, nullptr);
+    if (sceneCutMem_) vkFreeMemory(device_, sceneCutMem_, nullptr);
+    sceneCutBuf_ = VK_NULL_HANDLE; sceneCutMem_ = VK_NULL_HANDLE;
+
+    if (cutPipeline_) vkDestroyPipeline(device_, cutPipeline_, nullptr);
+    if (cutPipelineLayout_) vkDestroyPipelineLayout(device_, cutPipelineLayout_, nullptr);
+    if (cutDescLayout_) vkDestroyDescriptorSetLayout(device_, cutDescLayout_, nullptr);
+
     if (synthPipeline_) vkDestroyPipeline(device_, synthPipeline_, nullptr);
     if (synthPipelineLayout_) vkDestroyPipelineLayout(device_, synthPipelineLayout_, nullptr);
     if (synthDescLayout_) vkDestroyDescriptorSetLayout(device_, synthDescLayout_, nullptr);
+
     if (flowPipeline_) vkDestroyPipeline(device_, flowPipeline_, nullptr);
     if (flowPipelineLayout_) vkDestroyPipelineLayout(device_, flowPipelineLayout_, nullptr);
     if (flowDescLayout_) vkDestroyDescriptorSetLayout(device_, flowDescLayout_, nullptr);
+
     if (pyrPipeline_) vkDestroyPipeline(device_, pyrPipeline_, nullptr);
     if (pyrPipelineLayout_) vkDestroyPipelineLayout(device_, pyrPipelineLayout_, nullptr);
     if (pyrDescLayout_) vkDestroyDescriptorSetLayout(device_, pyrDescLayout_, nullptr);
+
     if (computeDescPool_) vkDestroyDescriptorPool(device_, computeDescPool_, nullptr);
+
+    cutPipeline_ = VK_NULL_HANDLE; cutPipelineLayout_ = VK_NULL_HANDLE; cutDescLayout_ = VK_NULL_HANDLE;
     synthPipeline_ = VK_NULL_HANDLE; synthPipelineLayout_ = VK_NULL_HANDLE; synthDescLayout_ = VK_NULL_HANDLE;
     flowPipeline_ = VK_NULL_HANDLE; flowPipelineLayout_ = VK_NULL_HANDLE; flowDescLayout_ = VK_NULL_HANDLE;
     pyrPipeline_ = VK_NULL_HANDLE; pyrPipelineLayout_ = VK_NULL_HANDLE; pyrDescLayout_ = VK_NULL_HANDLE;
@@ -464,6 +479,25 @@ bool NiobeVulkanEngine::ensureComputePipelinesAndResources(int videoW, int video
     if (computeReady_ && flowBaseW_ == baseW && flowBaseH_ == baseH && synthW_ == outW && synthH_ == outH) return true;
     destroyComputeResources();
     flowBaseW_ = baseW; flowBaseH_ = baseH; synthW_ = outW; synthH_ = outH;
+
+    // 1. Scene-cut SSBO (8 bytes: uint sumDiff, uint pixelCount), host-coherent for zero-stall HUD reads
+    VkBufferCreateInfo bufInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bufInfo.size = 8;
+    bufInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bufInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(device_, &bufInfo, nullptr, &sceneCutBuf_) != VK_SUCCESS) return false;
+    VkMemoryRequirements bufReq{};
+    vkGetBufferMemoryRequirements(device_, sceneCutBuf_, &bufReq);
+    VkMemoryAllocateInfo bufAlloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    bufAlloc.allocationSize = bufReq.size;
+    bufAlloc.memoryTypeIndex = findMemoryType(
+        bufReq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (vkAllocateMemory(device_, &bufAlloc, nullptr, &sceneCutMem_) != VK_SUCCESS) return false;
+    vkBindBufferMemory(device_, sceneCutBuf_, sceneCutMem_, 0);
+    vkMapMemory(device_, sceneCutMem_, 0, 8, 0, reinterpret_cast<void**>(&sceneCutMapped_));
+    if (sceneCutMapped_) { sceneCutMapped_[0] = 0; sceneCutMapped_[1] = 1; }
+
+    // 2. Pyramid pipeline
     VkDescriptorSetLayoutBinding pyrB[2]{
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}
@@ -481,6 +515,28 @@ bool NiobeVulkanEngine::ensureComputePipelinesAndResources(int videoW, int video
     pyrCp.layout = pyrPipelineLayout_;
     vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &pyrCp, nullptr, &pyrPipeline_);
     vkDestroyShaderModule(device_, pyrMod, nullptr);
+
+    // 3. Scene-Cut pipeline
+    VkDescriptorSetLayoutBinding cutB[3]{
+        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}
+    };
+    VkDescriptorSetLayoutCreateInfo cutDsl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    cutDsl.bindingCount = 3; cutDsl.pBindings = cutB;
+    vkCreateDescriptorSetLayout(device_, &cutDsl, nullptr, &cutDescLayout_);
+    VkPushConstantRange cutPc{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CutPushParams)};
+    VkPipelineLayoutCreateInfo cutPl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    cutPl.setLayoutCount = 1; cutPl.pSetLayouts = &cutDescLayout_; cutPl.pushConstantRangeCount = 1; cutPl.pPushConstantRanges = &cutPc;
+    vkCreatePipelineLayout(device_, &cutPl, nullptr, &cutPipelineLayout_);
+    VkShaderModule cutMod = makeShaderModule(device_, kSceneCutCompSpv, sizeof(kSceneCutCompSpv));
+    VkComputePipelineCreateInfo cutCp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    cutCp.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cutMod, "main", nullptr};
+    cutCp.layout = cutPipelineLayout_;
+    vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &cutCp, nullptr, &cutPipeline_);
+    vkDestroyShaderModule(device_, cutMod, nullptr);
+
+    // 4. Optical Flow pipeline
     VkDescriptorSetLayoutBinding flowB[4]{
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
@@ -500,15 +556,18 @@ bool NiobeVulkanEngine::ensureComputePipelinesAndResources(int videoW, int video
     flowCp.layout = flowPipelineLayout_;
     vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &flowCp, nullptr, &flowPipeline_);
     vkDestroyShaderModule(device_, flowMod, nullptr);
-    VkDescriptorSetLayoutBinding synthB[5]{
+
+    // 5. Synthesis pipeline (now 6 bindings including SceneCutBuf SSBO at binding 5)
+    VkDescriptorSetLayoutBinding synthB[6]{
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}
+        {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}
     };
     VkDescriptorSetLayoutCreateInfo synthDsl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    synthDsl.bindingCount = 5; synthDsl.pBindings = synthB;
+    synthDsl.bindingCount = 6; synthDsl.pBindings = synthB;
     vkCreateDescriptorSetLayout(device_, &synthDsl, nullptr, &synthDescLayout_);
     VkPushConstantRange synthPc{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SynthPushParams)};
     VkPipelineLayoutCreateInfo synthPl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -520,29 +579,44 @@ bool NiobeVulkanEngine::ensureComputePipelinesAndResources(int videoW, int video
     synthCp.layout = synthPipelineLayout_;
     vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &synthCp, nullptr, &synthPipeline_);
     vkDestroyShaderModule(device_, synthMod, nullptr);
-    VkDescriptorPoolSize cSizes[2]{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 48}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 24}};
+
+    // 6. Allocate compute descriptor sets
+    VkDescriptorPoolSize cSizes[3]{
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 52},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 24},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4}
+    };
     VkDescriptorPoolCreateInfo cPoolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    cPoolInfo.maxSets = 14; cPoolInfo.poolSizeCount = 2; cPoolInfo.pPoolSizes = cSizes;
+    cPoolInfo.maxSets = 16; cPoolInfo.poolSizeCount = 3; cPoolInfo.pPoolSizes = cSizes;
     vkCreateDescriptorPool(device_, &cPoolInfo, nullptr, &computeDescPool_);
+
     VkDescriptorSetLayout ahbInitLayouts[2] = {ahbDescSetLayout_, ahbDescSetLayout_};
     VkDescriptorSet ahbInitSets[2]{};
     VkDescriptorSetAllocateInfo aAlloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     aAlloc.descriptorPool = computeDescPool_; aAlloc.descriptorSetCount = 2; aAlloc.pSetLayouts = ahbInitLayouts;
     vkAllocateDescriptorSets(device_, &aAlloc, ahbInitSets);
     frameRing_[0].pyrInitDescSet = ahbInitSets[0]; frameRing_[1].pyrInitDescSet = ahbInitSets[1];
+
     VkDescriptorSetLayout pyrDownLayouts[4] = {pyrDescLayout_, pyrDescLayout_, pyrDescLayout_, pyrDescLayout_};
     VkDescriptorSet pyrDownSets[4]{};
     VkDescriptorSetAllocateInfo pAlloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     pAlloc.descriptorPool = computeDescPool_; pAlloc.descriptorSetCount = 4; pAlloc.pSetLayouts = pyrDownLayouts;
     vkAllocateDescriptorSets(device_, &pAlloc, pyrDownSets);
+
+    VkDescriptorSetAllocateInfo cAlloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    cAlloc.descriptorPool = computeDescPool_; cAlloc.descriptorSetCount = 1; cAlloc.pSetLayouts = &cutDescLayout_;
+    vkAllocateDescriptorSets(device_, &cAlloc, &cutDescSet_);
+
     VkDescriptorSetLayout flowLayouts[6] = {flowDescLayout_, flowDescLayout_, flowDescLayout_, flowDescLayout_, flowDescLayout_, flowDescLayout_};
     VkDescriptorSet flowSets[6]{};
     VkDescriptorSetAllocateInfo fAlloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     fAlloc.descriptorPool = computeDescPool_; fAlloc.descriptorSetCount = 6; fAlloc.pSetLayouts = flowLayouts;
     vkAllocateDescriptorSets(device_, &fAlloc, flowSets);
+
     VkDescriptorSetAllocateInfo sAlloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     sAlloc.descriptorPool = computeDescPool_; sAlloc.descriptorSetCount = 1; sAlloc.pSetLayouts = &synthDescLayout_;
     vkAllocateDescriptorSets(device_, &sAlloc, &synthDescSet_);
+
     int32_t lw = flowBaseW_, lh = flowBaseH_, downIdx = 0, flowIdx = 0;
     for (int l = 0; l < kPyrLevels; ++l) {
         pyr0_[l].w = pyr1_[l].w = lw; pyr0_[l].h = pyr1_[l].h = lh;
@@ -611,13 +685,29 @@ bool NiobeVulkanEngine::ensureComputePipelinesAndResources(int videoW, int video
         }
         lw = std::max(4, lw / 2); lh = std::max(4, lh / 2);
     }
+
+    // Bind coarsest pyramid level (kPyrLevels - 1) & SSBO to scene-cut descriptor set
+    {
+        const int coarse = kPyrLevels - 1;
+        VkDescriptorImageInfo cImg0{nearestSampler_, pyr0_[coarse].sampleView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkDescriptorImageInfo cImg1{nearestSampler_, pyr1_[coarse].sampleView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkDescriptorBufferInfo cBuf{sceneCutBuf_, 0, 8};
+        VkWriteDescriptorSet cw[3]{
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cutDescSet_, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cImg0, nullptr, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cutDescSet_, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cImg1, nullptr, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cutDescSet_, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &cBuf, nullptr}
+        };
+        vkUpdateDescriptorSets(device_, 3, cw, 0, nullptr);
+    }
+
     createStorageImage2D(synthW_, synthH_, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                          synthOutImage_, synthOutMemory_, synthOutStorageView_, synthOutSampleView_);
     VkDescriptorImageInfo dispSynthInfo{linearSampler_, synthOutSampleView_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet dispWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, synthDisplayDescSet_, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dispSynthInfo, nullptr, nullptr};
     vkUpdateDescriptorSets(device_, 1, &dispWrite, 0, nullptr);
+
     computeReady_ = true;
-    LOGI("Compute Flow & Synthesis ready: flowBase=%dx%d synth=%dx%d", flowBaseW_, flowBaseH_, synthW_, synthH_);
+    LOGI("Phase 3 FP16 Flow + SceneCut ready: flowBase=%dx%d synth=%dx%d", flowBaseW_, flowBaseH_, synthW_, synthH_);
     return true;
 }
 
@@ -696,6 +786,7 @@ bool NiobeVulkanEngine::pushDecodedFrame(AHardwareBuffer* ahb, int videoWidth, i
     else if (prevSlot_ < 0) { slotToUse = 1; prevSlot_ = 0; currSlot_ = 1; }
     else { slotToUse = prevSlot_; prevSlot_ = currSlot_; currSlot_ = slotToUse; }
     if (!importAhbIntoSlot(ahb, frameRing_[slotToUse])) return false;
+
     if (prevSlot_ >= 0 && prevSlot_ != currSlot_ && tuning_.targetFps > 0 && computeReady_) {
         const int64_t fStart = nowNanos();
         vkResetFences(device_, 1, &inFlightFence_);
@@ -703,16 +794,20 @@ bool NiobeVulkanEngine::pushDecodedFrame(AHardwareBuffer* ahb, int videoWidth, i
         VkCommandBufferBeginInfo bInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         bInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vkBeginCommandBuffer(cmdBuf_, &bInfo);
+
         ImportedAhbFrame& f0 = frameRing_[prevSlot_];
         ImportedAhbFrame& f1 = frameRing_[currSlot_];
         if (!f0.layoutReady) { transitionImageLayout(cmdBuf_, f0.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, VK_ACCESS_SHADER_READ_BIT); f0.layoutReady = true; }
         if (!f1.layoutReady) { transitionImageLayout(cmdBuf_, f1.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, VK_ACCESS_SHADER_READ_BIT); f1.layoutReady = true; }
+
         for (int l = 0; l < kPyrLevels; ++l) {
             transitionImageLayout(cmdBuf_, pyr0_[l].image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, VK_ACCESS_SHADER_WRITE_BIT);
             transitionImageLayout(cmdBuf_, pyr1_[l].image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, VK_ACCESS_SHADER_WRITE_BIT);
             transitionImageLayout(cmdBuf_, flowFwd_[l].image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, VK_ACCESS_SHADER_WRITE_BIT);
             transitionImageLayout(cmdBuf_, flowBwd_[l].image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, VK_ACCESS_SHADER_WRITE_BIT);
         }
+
+        // 1. Build 3-level luma pyramids
         vkCmdBindPipeline(cmdBuf_, VK_PIPELINE_BIND_POINT_COMPUTE, pyrPipeline_);
         PyramidPushParams p0{pyr0_[0].w, pyr0_[0].h, 1};
         vkCmdBindDescriptorSets(cmdBuf_, VK_PIPELINE_BIND_POINT_COMPUTE, pyrPipelineLayout_, 0, 1, &f0.pyrInitDescSet, 0, nullptr);
@@ -721,6 +816,7 @@ bool NiobeVulkanEngine::pushDecodedFrame(AHardwareBuffer* ahb, int videoWidth, i
         vkCmdBindDescriptorSets(cmdBuf_, VK_PIPELINE_BIND_POINT_COMPUTE, pyrPipelineLayout_, 0, 1, &f1.pyrInitDescSet, 0, nullptr);
         vkCmdPushConstants(cmdBuf_, pyrPipelineLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PyramidPushParams), &p0);
         vkCmdDispatch(cmdBuf_, (pyr1_[0].w + 15) / 16, (pyr1_[0].h + 15) / 16, 1);
+
         for (int l = 1; l < kPyrLevels; ++l) {
             transitionImageLayout(cmdBuf_, pyr0_[l - 1].image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
             transitionImageLayout(cmdBuf_, pyr1_[l - 1].image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
@@ -732,33 +828,74 @@ bool NiobeVulkanEngine::pushDecodedFrame(AHardwareBuffer* ahb, int videoWidth, i
             vkCmdPushConstants(cmdBuf_, pyrPipelineLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PyramidPushParams), &pDown);
             vkCmdDispatch(cmdBuf_, (pyr1_[l].w + 15) / 16, (pyr1_[l].h + 15) / 16, 1);
         }
+
         for (int l = 0; l < kPyrLevels; ++l) {
             transitionImageLayout(cmdBuf_, pyr0_[l].image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
             transitionImageLayout(cmdBuf_, pyr1_[l].image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
         }
+
+        // 2. GPU Scene-Cut Detector on coarsest luma level (zero CPU readback stall)
+        vkCmdFillBuffer(cmdBuf_, sceneCutBuf_, 0, 8, 0);
+        VkBufferMemoryBarrier fillBar{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+        fillBar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        fillBar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        fillBar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        fillBar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        fillBar.buffer = sceneCutBuf_; fillBar.offset = 0; fillBar.size = 8;
+        vkCmdPipelineBarrier(cmdBuf_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 0, nullptr, 1, &fillBar, 0, nullptr);
+
+        const int coarse = kPyrLevels - 1;
+        CutPushParams cutPc{pyr0_[coarse].w, pyr0_[coarse].h};
+        vkCmdBindPipeline(cmdBuf_, VK_PIPELINE_BIND_POINT_COMPUTE, cutPipeline_);
+        vkCmdBindDescriptorSets(cmdBuf_, VK_PIPELINE_BIND_POINT_COMPUTE, cutPipelineLayout_, 0, 1, &cutDescSet_, 0, nullptr);
+        vkCmdPushConstants(cmdBuf_, cutPipelineLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CutPushParams), &cutPc);
+        vkCmdDispatch(cmdBuf_, (cutPc.w + 15) / 16, (cutPc.h + 15) / 16, 1);
+
+        VkBufferMemoryBarrier cutBar{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+        cutBar.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        cutBar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        cutBar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        cutBar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        cutBar.buffer = sceneCutBuf_; cutBar.offset = 0; cutBar.size = 8;
+        vkCmdPipelineBarrier(cmdBuf_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 0, nullptr, 1, &cutBar, 0, nullptr);
+
+        // 3. Bidirectional Coarse-to-Fine Optical Flow (both passes use flowScale = 1 since pyr0/pyr1 are swapped for bwd)
         vkCmdBindPipeline(cmdBuf_, VK_PIPELINE_BIND_POINT_COMPUTE, flowPipeline_);
         for (int l = kPyrLevels - 1; l >= 0; --l) {
             int hasGuess = (l < kPyrLevels - 1) ? 1 : 0;
             float maxStep = (l == kPyrLevels - 1) ? 4.0f : 2.2f;
+
             FlowPushParams fFwd{flowFwd_[l].w, flowFwd_[l].h, hasGuess, 1, maxStep};
             vkCmdBindDescriptorSets(cmdBuf_, VK_PIPELINE_BIND_POINT_COMPUTE, flowPipelineLayout_, 0, 1, &flowFwd_[l].descSet, 0, nullptr);
             vkCmdPushConstants(cmdBuf_, flowPipelineLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(FlowPushParams), &fFwd);
             vkCmdDispatch(cmdBuf_, (flowFwd_[l].w + 15) / 16, (flowFwd_[l].h + 15) / 16, 1);
-            FlowPushParams fBwd{flowBwd_[l].w, flowBwd_[l].h, hasGuess, -1, maxStep};
+
+            FlowPushParams fBwd{flowBwd_[l].w, flowBwd_[l].h, hasGuess, 1, maxStep};
             vkCmdBindDescriptorSets(cmdBuf_, VK_PIPELINE_BIND_POINT_COMPUTE, flowPipelineLayout_, 0, 1, &flowBwd_[l].descSet, 0, nullptr);
             vkCmdPushConstants(cmdBuf_, flowPipelineLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(FlowPushParams), &fBwd);
             vkCmdDispatch(cmdBuf_, (flowBwd_[l].w + 15) / 16, (flowBwd_[l].h + 15) / 16, 1);
+
             transitionImageLayout(cmdBuf_, flowFwd_[l].image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
             transitionImageLayout(cmdBuf_, flowBwd_[l].image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
         }
+
         vkEndCommandBuffer(cmdBuf_);
         VkSubmitInfo sInfo{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         sInfo.commandBufferCount = 1; sInfo.pCommandBuffers = &cmdBuf_;
         vkQueueSubmit(graphicsQueue_, 1, &sInfo, inFlightFence_);
         vkWaitForFences(device_, 1, &inFlightFence_, VK_TRUE, UINT64_MAX);
+
         telemetry_.lastFlowMs = static_cast<float>(nowNanos() - fStart) / 1e6f;
+        if (sceneCutMapped_ && sceneCutMapped_[1] > 0) {
+            float score = static_cast<float>(sceneCutMapped_[0]) / (static_cast<float>(sceneCutMapped_[1]) * 255.0f);
+            telemetry_.sceneCutScore = score;
+            if (score >= kSceneCutThreshold) telemetry_.sceneCutCount++;
+        }
         hasValidFlow_ = true; telemetry_.flowValid = true;
     }
+
     int interpActive = (tuning_.targetFps > 0 && hasValidFlow_) ? 1 : 0;
     return dispatchSynthesisAndPresent(1.0f, interpActive);
 }
@@ -794,6 +931,7 @@ bool NiobeVulkanEngine::dispatchSynthesisAndPresent(float timestep, int interpEn
     vkBeginCommandBuffer(cmdBuf_, &beginInfo);
     if (!f0.layoutReady) { transitionImageLayout(cmdBuf_, f0.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, VK_ACCESS_SHADER_READ_BIT); f0.layoutReady = true; }
     if (!f1.layoutReady) { transitionImageLayout(cmdBuf_, f1.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, VK_ACCESS_SHADER_READ_BIT); f1.layoutReady = true; }
+
     VkDescriptorImageInfo sInfos[5]{
         {videoYcbcrSampler_, f0.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {videoYcbcrSampler_, f1.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
@@ -801,27 +939,33 @@ bool NiobeVulkanEngine::dispatchSynthesisAndPresent(float timestep, int interpEn
         {linearSampler_, flowBwd_[0].sampleView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {VK_NULL_HANDLE, synthOutStorageView_, VK_IMAGE_LAYOUT_GENERAL}
     };
-    VkWriteDescriptorSet sWrites[5]{
+    VkDescriptorBufferInfo cutBufInfo{sceneCutBuf_, 0, 8};
+    VkWriteDescriptorSet sWrites[6]{
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, synthDescSet_, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &sInfos[0], nullptr, nullptr},
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, synthDescSet_, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &sInfos[1], nullptr, nullptr},
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, synthDescSet_, 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &sInfos[2], nullptr, nullptr},
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, synthDescSet_, 3, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &sInfos[3], nullptr, nullptr},
-        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, synthDescSet_, 4, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &sInfos[4], nullptr, nullptr}
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, synthDescSet_, 4, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &sInfos[4], nullptr, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, synthDescSet_, 5, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &cutBufInfo, nullptr}
     };
-    vkUpdateDescriptorSets(device_, 5, sWrites, 0, nullptr);
+    vkUpdateDescriptorSets(device_, 6, sWrites, 0, nullptr);
+
     transitionImageLayout(cmdBuf_, synthOutImage_, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, VK_ACCESS_SHADER_WRITE_BIT);
     vkCmdBindPipeline(cmdBuf_, VK_PIPELINE_BIND_POINT_COMPUTE, synthPipeline_);
     vkCmdBindDescriptorSets(cmdBuf_, VK_PIPELINE_BIND_POINT_COMPUTE, synthPipelineLayout_, 0, 1, &synthDescSet_, 0, nullptr);
+
     SynthPushParams sp{};
     sp.outW = synthW_; sp.outH = synthH_;
     sp.flowGridW = static_cast<float>(flowBaseW_); sp.flowGridH = static_cast<float>(flowBaseH_);
-    sp.timestep = timestep; sp.sceneCutScore = latestSceneCutScore_; sp.sceneCutThresh = 0.24f;
+    sp.timestep = timestep; sp.sceneCutThresh = kSceneCutThreshold;
     sp.casBase = (tuning_.sharpMode == 2) ? tuning_.casStrength : 0.0f;
     sp.casTemporalBoost = (tuning_.sharpMode == 0) ? 0.0f : std::max(0.24f, tuning_.casStrength * 0.75f);
     sp.interpEnabled = interpEnabled; sp.sharpMode = tuning_.sharpMode;
     vkCmdPushConstants(cmdBuf_, synthPipelineLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SynthPushParams), &sp);
     vkCmdDispatch(cmdBuf_, (synthW_ + 15) / 16, (synthH_ + 15) / 16, 1);
+
     transitionImageLayout(cmdBuf_, synthOutImage_, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+
     VkClearValue clearVal{{{0.0f, 0.0f, 0.0f, 1.0f}}};
     VkRenderPassBeginInfo rpBegin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rpBegin.renderPass = renderPass_; rpBegin.framebuffer = framebuffers_[imgIdx];
@@ -832,6 +976,7 @@ bool NiobeVulkanEngine::dispatchSynthesisAndPresent(float timestep, int interpEn
     vkCmdSetViewport(cmdBuf_, 0, 1, &vp); vkCmdSetScissor(cmdBuf_, 0, 1, &sc);
     vkCmdBindPipeline(cmdBuf_, VK_PIPELINE_BIND_POINT_GRAPHICS, displayPipeline_);
     vkCmdBindDescriptorSets(cmdBuf_, VK_PIPELINE_BIND_POINT_GRAPHICS, displayPipelineLayout_, 0, 1, &synthDisplayDescSet_, 0, nullptr);
+
     float vw = static_cast<float>(telemetry_.videoWidth > 0 ? telemetry_.videoWidth : synthW_);
     float vh = static_cast<float>(telemetry_.videoHeight > 0 ? telemetry_.videoHeight : synthH_);
     if (tuning_.rotationDeg == 90 || tuning_.rotationDeg == 270) std::swap(vw, vh);
@@ -839,6 +984,7 @@ bool NiobeVulkanEngine::dispatchSynthesisAndPresent(float timestep, int interpEn
     float surfAspect = static_cast<float>(swapchainExtent_.width) / std::max(static_cast<float>(swapchainExtent_.height), 1.0f);
     float scaleX = 1.0f, scaleY = 1.0f;
     if (surfAspect > videoAspect) scaleX = surfAspect / videoAspect; else scaleY = videoAspect / surfAspect;
+
     DisplayPushParams dpc{};
     dpc.texelSize[0] = 1.0f / std::max(static_cast<float>(synthW_), 1.0f);
     dpc.texelSize[1] = 1.0f / std::max(static_cast<float>(synthH_), 1.0f);
@@ -850,6 +996,7 @@ bool NiobeVulkanEngine::dispatchSynthesisAndPresent(float timestep, int interpEn
     vkCmdDraw(cmdBuf_, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmdBuf_);
     vkEndCommandBuffer(cmdBuf_);
+
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo submitInfo{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submitInfo.waitSemaphoreCount = 1; submitInfo.pWaitSemaphores = &imageAvailableSem_;
@@ -860,6 +1007,7 @@ bool NiobeVulkanEngine::dispatchSynthesisAndPresent(float timestep, int interpEn
     presInfo.waitSemaphoreCount = 1; presInfo.pWaitSemaphores = &renderFinishedSem_;
     presInfo.swapchainCount = 1; presInfo.pSwapchains = &swapchain_; presInfo.pImageIndices = &imgIdx;
     vkQueuePresentKHR(graphicsQueue_, &presInfo);
+
     const int64_t tEnd = nowNanos();
     telemetry_.lastFrameMs = static_cast<float>(tEnd - tStart) / 1e6f;
     telemetry_.renderedFrames++; fpsWindowFrames_++;
