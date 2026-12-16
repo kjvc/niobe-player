@@ -156,7 +156,7 @@ private fun NiobePhase3Screen(
         )
         if (meta.width == 0) {
             Column(modifier = Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("NIOBE PLAYER // PHASE 3.1 FP16", color = NiobeCyan, fontSize = 26.sp, fontWeight = FontWeight.Black, letterSpacing = 2.5.sp)
+                Text("NIOBE PLAYER // PHASE 3.2 FP16", color = NiobeCyan, fontSize = 26.sp, fontWeight = FontWeight.Black, letterSpacing = 2.5.sp)
                 Spacer(Modifier.height(6.dp))
                 Text("60 / 80 / 120 FPS Optical Flow • GPU Scene-Cut Guard • Shadow-Safe CAS", color = Color(0xFF90A4C4), fontSize = 13.sp)
                 Spacer(Modifier.height(20.dp))
@@ -168,7 +168,7 @@ private fun NiobePhase3Screen(
         if (showHud) {
             Column(modifier = Modifier.align(Alignment.TopStart).padding(12.dp).width(316.dp).clip(RoundedCornerShape(12.dp)).background(HudGlass).border(1.dp, NiobeBorder, RoundedCornerShape(12.dp)).padding(10.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("NIOBE v0.3.1 // FP16 HUD", color = NiobeCyan, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                    Text("NIOBE v0.3.2 // FP16 HUD", color = NiobeCyan, fontSize = 11.sp, fontWeight = FontWeight.Black)
                     Text(if (telemetry.flowValid) "FLOW ACTIVE" else if (telemetry.zeroCopyActive) "ZERO-COPY AHB" else "STANDBY", color = if (telemetry.flowValid || telemetry.zeroCopyActive) NiobeGreen else NiobeGold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(3.dp))

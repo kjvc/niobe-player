@@ -894,10 +894,13 @@ bool NiobeVulkanEngine::pushDecodedFrame(AHardwareBuffer* ahb, int videoWidth, i
             if (score >= kSceneCutThreshold) telemetry_.sceneCutCount++;
         }
         hasValidFlow_ = true; telemetry_.flowValid = true;
+    } else if (tuning_.targetFps <= 0) {
+        hasValidFlow_ = false;
+        telemetry_.flowValid = false;
     }
 
-    int interpActive = (tuning_.targetFps > 0 && hasValidFlow_) ? 1 : 0;
-    return dispatchSynthesisAndPresent(1.0f, interpActive);
+    // Presentation is driven solely by NiobeMediaPipeline's 1.00x master clock pacer
+    return true;
 }
 
 bool NiobeVulkanEngine::renderInterpolatedStep(float timestep) {
@@ -914,7 +917,6 @@ bool NiobeVulkanEngine::rePresentCurrentFrame() {
 
 bool NiobeVulkanEngine::dispatchSynthesisAndPresent(float timestep, int interpEnabled) {
     if (!displayPipelineReady_ || !computeReady_ || currSlot_ < 0) return false;
-    const int64_t tStart = nowNanos();
     vkWaitForFences(device_, 1, &inFlightFence_, VK_TRUE, UINT64_MAX);
     vkResetFences(device_, 1, &inFlightFence_);
     uint32_t imgIdx = 0;
@@ -923,6 +925,7 @@ bool NiobeVulkanEngine::dispatchSynthesisAndPresent(float timestep, int interpEn
         if (window_) { destroySwapchain(); createSwapchain(ANativeWindow_getWidth(window_), ANativeWindow_getHeight(window_)); }
         return false;
     }
+    const int64_t tStart = nowNanos();
     ImportedAhbFrame& f1 = frameRing_[currSlot_];
     ImportedAhbFrame& f0 = (prevSlot_ >= 0 && prevSlot_ != currSlot_) ? frameRing_[prevSlot_] : f1;
     vkResetCommandBuffer(cmdBuf_, 0);

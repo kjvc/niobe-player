@@ -102,14 +102,14 @@ void main() {
 
     vec3 rgbOut;
 
-    if (pc.interpEnabled == 0 || t <= 0.002) {
-        vec3 base = sampleFrame(uFrame0, uv);
-        float casS = effectiveCasStrength(lumaOf(base));
-        rgbOut = (casS > 0.002) ? applyFusedCas(uFrame0, uv, base, invOut, casS) : base;
-    } else if (t >= 0.998) {
+    if (pc.interpEnabled == 0 || t >= 0.998) {
         vec3 base = sampleFrame(uFrame1, uv);
         float casS = effectiveCasStrength(lumaOf(base));
         rgbOut = (casS > 0.002) ? applyFusedCas(uFrame1, uv, base, invOut, casS) : base;
+    } else if (t <= 0.002) {
+        vec3 base = sampleFrame(uFrame0, uv);
+        float casS = effectiveCasStrength(lumaOf(base));
+        rgbOut = (casS > 0.002) ? applyFusedCas(uFrame0, uv, base, invOut, casS) : base;
     } else if (isSceneCut) {
         // Hard scene cut: snap cleanly to the nearest anchor frame (zero double-exposure ghosting)
         if (t >= 0.5) {
