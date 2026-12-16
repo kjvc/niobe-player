@@ -72,7 +72,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = darkColorScheme(primary = NiobeCyan, background = TrueBlack)) {
                 NiobePhase3Screen(metaState.value, positionUsState.value, isPlayingState.value, powerMgr, vulkanEngine,
                     { activeSurfaceRef.value = it }, { applySurfaceRefreshRate(activeSurfaceRef.value, it) },
-                    { pipeline.start(it, resolveFileName(it)) }, { pipeline.togglePause() }, { pipeline.seekToUs(it) }, { pipeline.setTargetFps(it) })
+                    { pipeline.start(it, resolveFileName(it)) }, { pipeline.togglePause() }, { pipeline.seekToUs(it) }, { pipeline.setTargetFps(it) }, { pipeline.setAudioOffsetMs(it) })
             }
         }
         intent?.data?.let { pipeline.start(it, resolveFileName(it)) }
@@ -108,7 +108,7 @@ class MainActivity : ComponentActivity() {
 private fun NiobePhase3Screen(
     meta: PlaybackMeta, positionUs: Long, isPlaying: Boolean, powerManager: PowerManager, vulkanEngine: NativeNiobeEngine,
     onSurfaceReady: (Surface) -> Unit, onApplyRefreshLock: (Int) -> Unit, onLoadVideo: (Uri) -> Unit,
-    onTogglePlayPause: () -> Unit, onSeekUs: (Long) -> Unit, onTargetFpsChanged: (Int) -> Unit
+    onTogglePlayPause: () -> Unit, onSeekUs: (Long) -> Unit, onTargetFpsChanged: (Int) -> Unit, onAudioOffsetChanged: (Int) -> Unit
 ) {
     var tuning by remember { mutableStateOf(OpticsTuning()) }
     var showHud by remember { mutableStateOf(true) }
@@ -121,6 +121,7 @@ private fun NiobePhase3Screen(
     LaunchedEffect(meta.rotationDeg) { tuning = tuning.copy(rotationDeg = meta.rotationDeg) }
     LaunchedEffect(tuning) {
         onTargetFpsChanged(tuning.targetFps.fps)
+        onAudioOffsetChanged(tuning.audioOffsetMs)
         onApplyRefreshLock(tuning.targetFps.displayHz)
         vulkanEngine.applyTuning(tuning)
         if (!isPlaying) vulkanEngine.rePresent()
@@ -156,7 +157,7 @@ private fun NiobePhase3Screen(
         )
         if (meta.width == 0) {
             Column(modifier = Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("NIOBE PLAYER // PHASE 3.2 FP16", color = NiobeCyan, fontSize = 26.sp, fontWeight = FontWeight.Black, letterSpacing = 2.5.sp)
+                Text("NIOBE PLAYER // PHASE 3.3 FP16", color = NiobeCyan, fontSize = 26.sp, fontWeight = FontWeight.Black, letterSpacing = 2.5.sp)
                 Spacer(Modifier.height(6.dp))
                 Text("60 / 80 / 120 FPS Optical Flow • GPU Scene-Cut Guard • Shadow-Safe CAS", color = Color(0xFF90A4C4), fontSize = 13.sp)
                 Spacer(Modifier.height(20.dp))
@@ -168,7 +169,7 @@ private fun NiobePhase3Screen(
         if (showHud) {
             Column(modifier = Modifier.align(Alignment.TopStart).padding(12.dp).width(316.dp).clip(RoundedCornerShape(12.dp)).background(HudGlass).border(1.dp, NiobeBorder, RoundedCornerShape(12.dp)).padding(10.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("NIOBE v0.3.2 // FP16 HUD", color = NiobeCyan, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                    Text("NIOBE v0.3.3 // FP16 HUD", color = NiobeCyan, fontSize = 11.sp, fontWeight = FontWeight.Black)
                     Text(if (telemetry.flowValid) "FLOW ACTIVE" else if (telemetry.zeroCopyActive) "ZERO-COPY AHB" else "STANDBY", color = if (telemetry.flowValid || telemetry.zeroCopyActive) NiobeGreen else NiobeGold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(3.dp))
@@ -214,6 +215,19 @@ private fun NiobePhase3Screen(
                     }
                 }
                 OpticSlider("Zoom", tuning.zoom, 1.0f..2.0f) { tuning = tuning.copy(zoom = it) }
+                Column {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("A/V Sync Offset (BT)", color = Color(0xFFDCE6F7), fontSize = 11.sp)
+                        Text("${if (tuning.audioOffsetMs > 0) "+" else ""}${tuning.audioOffsetMs} ms", color = NiobeCyan, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    }
+                    Slider(
+                        value = tuning.audioOffsetMs.toFloat(),
+                        onValueChange = { tuning = tuning.copy(audioOffsetMs = (it / 10f).toInt() * 10) },
+                        valueRange = -400f..400f,
+                        colors = SliderDefaults.colors(thumbColor = NiobeCyan, activeTrackColor = NiobeCyan),
+                        modifier = Modifier.height(20.dp)
+                    )
+                }
                 HorizontalDivider(color = NiobeBorder)
                 Text("SHARPNESS RETENTION & BOOST", color = NiobeCyan, fontSize = 10.sp, fontWeight = FontWeight.Black)
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {

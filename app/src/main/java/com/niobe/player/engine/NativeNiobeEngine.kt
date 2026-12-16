@@ -40,7 +40,8 @@ data class OpticsTuning(
     val splitX: Float = 0.50f,
     val rotationDeg: Int = 0,
     val scaleMode: VideoScaleMode = VideoScaleMode.FIT,
-    val zoom: Float = 1.0f
+    val zoom: Float = 1.0f,
+    val audioOffsetMs: Int = 0
 )
 
 data class VulkanTelemetry(

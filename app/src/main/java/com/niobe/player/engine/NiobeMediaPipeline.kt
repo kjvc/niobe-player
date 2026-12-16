@@ -43,15 +43,20 @@ class NiobeMediaPipeline(
     private val pendingVideoSeekUs = AtomicLong(-1L)
     private val pendingAudioSeekUs = AtomicLong(-1L)
     private val targetFpsAtomic = AtomicInteger(120)
+    // User fine-tune offset in microseconds (+ advances video, - delays video for BT headphones)
+    private val userAudioOffsetUs = AtomicLong(0L)
 
-    // Monotonic 1.00x real-time master clock (microseconds)
+    // Startup & seek barrier so audio never runs ahead while Vulkan/decoder initializes or seeks
+    private val audioReleaseGate = AtomicBoolean(false)
+
+    // Monotonic 1.00x real-time master clock steered by hardware-compensated AudioTrack
     private val clockLock = Any()
     private var clockInitialized = false
     private var clockBasePtsUs = 0L
     private var clockBaseWallUs = 0L
     private var pausedAtPtsUs = 0L
 
-    // Audio playback-head reference for gentle drift correction (never jumps or breaks pacing)
+    // Live hardware/Bluetooth latency-compensated audio playhead
     private val audioClockValid = AtomicBoolean(false)
     private val audioPlayedPtsUs = AtomicLong(0L)
     private val audioPlayedWallUs = AtomicLong(0L)
@@ -63,12 +68,17 @@ class NiobeMediaPipeline(
         targetFpsAtomic.set(fps)
     }
 
+    fun setAudioOffsetMs(offsetMs: Int) {
+        userAudioOffsetUs.set(offsetMs.toLong() * 1_000L)
+    }
+
     fun start(uri: Uri, displayName: String) {
         stop()
         running.set(true)
         paused.set(false)
         pendingVideoSeekUs.set(-1L)
         pendingAudioSeekUs.set(-1L)
+        audioReleaseGate.set(false)
         audioClockValid.set(false)
         synchronized(clockLock) {
             clockInitialized = false
@@ -100,20 +110,23 @@ class NiobeMediaPipeline(
 
     fun seekToUs(targetUs: Long) {
         val clamped = max(0L, targetUs)
+        audioReleaseGate.set(false)
+        audioClockValid.set(false)
         synchronized(clockLock) {
             clockBasePtsUs = clamped
             clockBaseWallUs = nowUs()
             pausedAtPtsUs = clamped
             clockInitialized = true
         }
-        audioClockValid.set(false)
         pendingVideoSeekUs.set(clamped)
+        // Audio waits until video lands on its exact post-seek PTS and releases audioReleaseGate
         pendingAudioSeekUs.set(clamped)
     }
 
     fun stop() {
         running.set(false)
         paused.set(false)
+        audioReleaseGate.set(true)
         videoThread?.join(1500)
         audioThread?.join(1000)
         videoThread = null
@@ -136,18 +149,25 @@ class NiobeMediaPipeline(
         if (!clockInitialized) return 0L
         if (paused.get()) return pausedAtPtsUs
         val wallPts = clockBasePtsUs + max(0L, nowUs() - clockBaseWallUs)
-        // Gently align toward live audio DAC playhead only if audio is active and reasonably close
         if (audioClockValid.get()) {
             val aWall = audioPlayedWallUs.get()
             val ageUs = nowUs() - aWall
             if (ageUs in 0L..500_000L) {
-                val estAudioPts = audioPlayedPtsUs.get() + ageUs
+                // True audio playhead (already compensated for HAL/Bluetooth output latency) + user fine-tune
+                val estAudioPts = audioPlayedPtsUs.get() + ageUs + userAudioOffsetUs.get()
                 val drift = estAudioPts - wallPts
-                if (abs(drift) in 15_000L..450_000L) {
-                    // Nudge clock smoothly by 8% of drift to stay locked to audio DAC without jitter
-                    val nudge = drift / 12L
-                    clockBasePtsUs += nudge
-                    return wallPts + nudge
+                when {
+                    abs(drift) > 150_000L -> {
+                        // Large desync: snap immediately so A/V never stays permanently drifted
+                        clockBasePtsUs += drift
+                        return wallPts + drift
+                    }
+                    abs(drift) > 10_000L -> {
+                        // Small drift: smooth PLL steering with zero visible stutter
+                        val nudge = drift / 8L
+                        clockBasePtsUs += nudge
+                        return wallPts + nudge
+                    }
                 }
             }
         }
@@ -156,18 +176,16 @@ class NiobeMediaPipeline(
 
     private fun currentMasterPtsUs(): Long = synchronized(clockLock) { currentMasterPtsUsLocked() }
 
-    /**
-     * Sleeps cleanly until the 1.00x real-time master clock reaches [targetPtsUs].
-     * Uses short 8ms slices so Pause, Seek, and FPS-mode switches respond immediately.
-     */
     private fun sleepUntilPts(targetPtsUs: Long): Boolean {
         while (running.get() && !paused.get() && pendingVideoSeekUs.get() < 0L) {
             val waitUs = targetPtsUs - currentMasterPtsUs()
             if (waitUs <= 800L) return true
-            if (waitUs > 1_000_000L) {
-                // Guard against weird MP4 timestamp jumps/edit-lists
-                anchorMasterClock(targetPtsUs)
-                return true
+            if (waitUs > 1_500_000L) {
+                // Guard against broken container timestamps only if audio isn't actively holding us
+                if (!audioClockValid.get()) {
+                    anchorMasterClock(targetPtsUs)
+                    return true
+                }
             }
             val sliceUs = min(waitUs - 500L, 8_000L)
             if (sliceUs > 200L) {
@@ -238,6 +256,7 @@ class NiobeMediaPipeline(
             var hasFrame = false
             var hasPair = false
             var nextSynthPtsUs = -1L
+            var seekSkipUntilUs = -1L
 
             while (running.get()) {
                 if (paused.get()) {
@@ -248,6 +267,7 @@ class NiobeMediaPipeline(
 
                 val seekTarget = pendingVideoSeekUs.getAndSet(-1L)
                 if (seekTarget >= 0L) {
+                    audioReleaseGate.set(false)
                     extractor.seekTo(seekTarget, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                     decoder.flush()
                     synchronized(pendingImageLock) { latestImage?.close(); latestImage = null }
@@ -257,6 +277,7 @@ class NiobeMediaPipeline(
                     hasFrame = false
                     hasPair = false
                     nextSynthPtsUs = -1L
+                    seekSkipUntilUs = max(0L, seekTarget - 40_000L)
                 }
 
                 if (!inputEos) {
@@ -279,6 +300,8 @@ class NiobeMediaPipeline(
 
                 if ((bufInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                     decoder.releaseOutputBuffer(outIdx, false)
+                    audioReleaseGate.set(false)
+                    audioClockValid.set(false)
                     extractor.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                     decoder.flush()
                     synchronized(pendingImageLock) { latestImage?.close(); latestImage = null }
@@ -288,14 +311,34 @@ class NiobeMediaPipeline(
                     hasFrame = false
                     hasPair = false
                     nextSynthPtsUs = -1L
+                    seekSkipUntilUs = -1L
                     anchorMasterClock(0L)
                     pendingAudioSeekUs.set(0L)
                     continue
                 }
 
                 val ptsUs = bufInfo.presentationTimeUs
-                if (!hasFrame) {
-                    anchorMasterClock(ptsUs)
+
+                // Fast-skip pre-target frames after SEEK_TO_PREVIOUS_SYNC so video lands on exact seekTarget
+                if (seekSkipUntilUs >= 0L && ptsUs < seekSkipUntilUs) {
+                    decoder.releaseOutputBuffer(outIdx, false)
+                    continue
+                }
+                val justLandedAfterSeek = (seekSkipUntilUs >= 0L)
+                seekSkipUntilUs = -1L
+
+                // Late-frame catch-up: if video fell > 90ms behind audio, drop frame without running Vulkan flow
+                if (hasFrame && audioClockValid.get() && ptsUs < currentMasterPtsUs() - 90_000L) {
+                    decoder.releaseOutputBuffer(outIdx, false)
+                    prevPtsUs = ptsUs
+                    currPtsUs = ptsUs
+                    nextSynthPtsUs = ptsUs
+                    hasPair = false
+                    continue
+                }
+
+                val isFirstFrame = !hasFrame
+                if (isFirstFrame) {
                     prevPtsUs = ptsUs
                     currPtsUs = ptsUs
                     nextSynthPtsUs = ptsUs
@@ -318,6 +361,7 @@ class NiobeMediaPipeline(
                 if (img != null) {
                     val hwBuf = img!!.hardwareBuffer
                     if (hwBuf != null) {
+                        // Note: on the very first frame, this compiles Vulkan pipelines BEFORE audio is released!
                         vulkanEngine.pushDecodedFrame(hwBuf, width, height)
                         hwBuf.close()
                         retainedImages[ringCursor]?.close()
@@ -331,27 +375,36 @@ class NiobeMediaPipeline(
                     continue
                 }
 
+                if (isFirstFrame) {
+                    // Present first frame, anchor clock, and release audio at the EXACT same instant & PTS
+                    vulkanEngine.renderInterpolatedStep(1.0f)
+                    onPositionUs(currPtsUs)
+                    anchorMasterClock(currPtsUs)
+                    if (justLandedAfterSeek) {
+                        pendingAudioSeekUs.set(currPtsUs)
+                    }
+                    audioReleaseGate.set(true)
+                    nextSynthPtsUs = currPtsUs
+                    continue
+                }
+
                 val modeFps = targetFpsAtomic.get()
                 if (!hasPair || modeFps <= 0) {
-                    // SRC mode (or very first frame): exact 1.00x real-time presentation
                     if (sleepUntilPts(currPtsUs)) {
                         vulkanEngine.renderInterpolatedStep(1.0f)
                         onPositionUs(currPtsUs)
                     }
-                    // Keep nextSynthPtsUs locked to currPtsUs so switching to 60/80/120 never freezes
                     nextSynthPtsUs = currPtsUs
                 } else {
                     val spanUs = (currPtsUs - prevPtsUs).coerceAtLeast(1L)
                     var stepUs = (1_000_000L / modeFps).coerceAtLeast(4_000L)
 
-                    // Clamp/sync nextSynthPtsUs into the new [prevPtsUs, currPtsUs] window
                     if (nextSynthPtsUs < prevPtsUs || nextSynthPtsUs > currPtsUs + stepUs * 2L) {
                         nextSynthPtsUs = prevPtsUs + stepUs
                     } else if (nextSynthPtsUs <= prevPtsUs) {
                         nextSynthPtsUs = prevPtsUs + stepUs
                     }
 
-                    // Ensure at least one frame is presented if spanUs < stepUs (e.g., high-FPS source)
                     if (nextSynthPtsUs > currPtsUs) {
                         if (sleepUntilPts(currPtsUs)) {
                             vulkanEngine.renderInterpolatedStep(1.0f)
@@ -363,7 +416,6 @@ class NiobeMediaPipeline(
                     while (nextSynthPtsUs <= currPtsUs && running.get() && !paused.get() && pendingVideoSeekUs.get() < 0L) {
                         val liveFps = targetFpsAtomic.get()
                         if (liveFps <= 0) {
-                            // User switched to SRC mid-interval
                             if (sleepUntilPts(currPtsUs)) {
                                 vulkanEngine.renderInterpolatedStep(1.0f)
                                 onPositionUs(currPtsUs)
@@ -376,7 +428,6 @@ class NiobeMediaPipeline(
                         val nowMaster = currentMasterPtsUs()
                         val lagUs = nowMaster - nextSynthPtsUs
                         if (lagUs > stepUs * 2L && nextSynthPtsUs < currPtsUs) {
-                            // Behind real-time (e.g. heavy 4K flow spike): skip stale mid-steps instead of slowing down
                             val jumped = min(currPtsUs, nowMaster)
                             nextSynthPtsUs = max(nextSynthPtsUs + stepUs, jumped)
                             continue
@@ -394,6 +445,7 @@ class NiobeMediaPipeline(
         } catch (e: Exception) {
             Log.e(TAG, "Video pipeline error", e)
         } finally {
+            audioReleaseGate.set(true)
             for (i in retainedImages.indices) {
                 runCatching { retainedImages[i]?.close() }
                 retainedImages[i] = null
@@ -424,7 +476,6 @@ class NiobeMediaPipeline(
             )
             .setBufferSizeInBytes(max(minBuf * 2, 16384))
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .build()
     }
 
@@ -439,35 +490,50 @@ class NiobeMediaPipeline(
             val mime = fmt.getString(MediaFormat.KEY_MIME)!!
             var activeRate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var activeCh = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-            audioTrack = buildAudioTrack(activeRate, activeCh)
+
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(fmt, null, null, 0)
             codec.start()
-            audioTrack?.play()
+
+            // Wait for video's first frame + Vulkan pipeline init before starting AudioTrack
+            while (running.get() && !audioReleaseGate.get()) {
+                Thread.sleep(3)
+            }
+            if (!running.get()) return
+
+            audioTrack = buildAudioTrack(activeRate, activeCh)
+            audioTrack.play()
 
             val info = MediaCodec.BufferInfo()
+            val audioTs = AudioTimestamp()
             var audioBasePtsUs = -1L
-            var headOffsetFrames = 0L
+            var audioSkipUntilUs = -1L
+            var smoothedLatencyUs = 0L
+            var hasMeasuredLatency = false
+            var lastTsQueryNs = 0L
 
             while (running.get()) {
-                if (paused.get()) {
+                if (paused.get() || !audioReleaseGate.get()) {
                     if (audioTrack?.playState == AudioTrack.PLAYSTATE_PLAYING) audioTrack?.pause()
-                    Thread.sleep(15)
+                    audioClockValid.set(false)
+                    Thread.sleep(10)
                     continue
-                } else if (audioTrack?.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                    audioTrack?.play()
                 }
 
                 val seekTarget = pendingAudioSeekUs.getAndSet(-1L)
                 if (seekTarget >= 0L) {
-                    extractor.seekTo(seekTarget, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-                    codec.flush()
-                    audioTrack?.pause()
-                    audioTrack?.flush()
-                    audioTrack?.play()
-                    audioBasePtsUs = -1L
-                    headOffsetFrames = (audioTrack?.playbackHeadPosition?.toLong() ?: 0L) and 0xFFFFFFFFL
                     audioClockValid.set(false)
+                    extractor.seekTo(seekTarget, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    codec.flush()
+                    // Recreate AudioTrack cleanly so playbackHeadPosition & getTimestamp() reset cleanly to 0
+                    runCatching { audioTrack?.stop(); audioTrack?.release() }
+                    audioTrack = buildAudioTrack(activeRate, activeCh)
+                    audioTrack.play()
+                    audioBasePtsUs = -1L
+                    audioSkipUntilUs = max(0L, seekTarget - 25_000L)
+                    lastTsQueryNs = 0L
+                } else if (audioTrack?.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    audioTrack?.play()
                 }
 
                 val inIdx = codec.dequeueInputBuffer(5_000)
@@ -475,7 +541,7 @@ class NiobeMediaPipeline(
                     val buf = codec.getInputBuffer(inIdx)!!
                     val sz = extractor.readSampleData(buf, 0)
                     if (sz < 0) {
-                        extractor.seekTo(0, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                        extractor.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                         codec.queueInputBuffer(inIdx, 0, 0, 0L, 0)
                     } else {
                         codec.queueInputBuffer(inIdx, 0, sz, extractor.sampleTime, 0)
@@ -491,20 +557,25 @@ class NiobeMediaPipeline(
                     if (newRate != activeRate || newCh != activeCh) {
                         activeRate = newRate
                         activeCh = newCh
-                        audioTrack?.stop()
-                        audioTrack?.release()
+                        runCatching { audioTrack?.stop(); audioTrack?.release() }
                         audioTrack = buildAudioTrack(activeRate, activeCh)
-                        audioTrack?.play()
+                        audioTrack.play()
                         audioBasePtsUs = -1L
-                        headOffsetFrames = 0L
+                        hasMeasuredLatency = false
+                        smoothedLatencyUs = 0L
                         audioClockValid.set(false)
                     }
                 } else if (outIdx >= 0) {
                     val outBuf = codec.getOutputBuffer(outIdx)
                     if (outBuf != null && info.size > 0) {
+                        if (audioSkipUntilUs >= 0L && info.presentationTimeUs < audioSkipUntilUs) {
+                            codec.releaseOutputBuffer(outIdx, false)
+                            continue
+                        }
+                        audioSkipUntilUs = -1L
+
                         if (audioBasePtsUs < 0L) {
                             audioBasePtsUs = info.presentationTimeUs
-                            headOffsetFrames = (audioTrack?.playbackHeadPosition?.toLong() ?: 0L) and 0xFFFFFFFFL
                         }
                         outBuf.position(info.offset)
                         outBuf.limit(info.offset + info.size)
@@ -512,12 +583,39 @@ class NiobeMediaPipeline(
                         outBuf.get(pcm)
                         audioTrack?.write(pcm, 0, pcm.size)
 
-                        val headFrames = (audioTrack?.playbackHeadPosition?.toLong() ?: 0L) and 0xFFFFFFFFL
-                        val playedFrames = max(0L, headFrames - headOffsetFrames)
-                        val playedUs = audioBasePtsUs + (playedFrames * 1_000_000L) / max(activeRate, 1)
-                        audioPlayedPtsUs.set(playedUs)
-                        audioPlayedWallUs.set(nowUs())
-                        audioClockValid.set(true)
+                        val track = audioTrack
+                        if (track != null && activeRate > 0) {
+                            val nowNs = System.nanoTime()
+                            val headFrames = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+
+                            // Query hardware/Bluetooth output timestamp every ~250ms to measure true HAL + A2DP latency
+                            if (nowNs - lastTsQueryNs >= 250_000_000L) {
+                                lastTsQueryNs = nowNs
+                                if (track.getTimestamp(audioTs) && audioTs.framePosition > 0L) {
+                                    val ageNs = nowNs - audioTs.nanoTime
+                                    if (ageNs in 0L..1_500_000_000L) {
+                                        val tsFramesNow = audioTs.framePosition + (ageNs * activeRate) / 1_000_000_000L
+                                        val rawLatUs = ((headFrames - tsFramesNow) * 1_000_000L) / activeRate
+                                        if (rawLatUs in 0L..800_000L) {
+                                            smoothedLatencyUs = if (!hasMeasuredLatency) {
+                                                hasMeasuredLatency = true
+                                                rawLatUs
+                                            } else {
+                                                (smoothedLatencyUs * 4L + rawLatUs) / 5L
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (headFrames > 0L) {
+                                val headUs = (headFrames * 1_000_000L) / activeRate
+                                val truePlayedUs = max(0L, audioBasePtsUs + headUs - smoothedLatencyUs)
+                                audioPlayedPtsUs.set(truePlayedUs)
+                                audioPlayedWallUs.set(nowNs / 1000L)
+                                audioClockValid.set(true)
+                            }
+                        }
                     }
                     codec.releaseOutputBuffer(outIdx, false)
                 }
