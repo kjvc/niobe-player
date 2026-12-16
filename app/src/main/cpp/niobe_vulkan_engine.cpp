@@ -983,7 +983,22 @@ bool NiobeVulkanEngine::dispatchSynthesisAndPresent(float timestep, int interpEn
     float videoAspect = vw / std::max(vh, 1.0f);
     float surfAspect = static_cast<float>(swapchainExtent_.width) / std::max(static_cast<float>(swapchainExtent_.height), 1.0f);
     float scaleX = 1.0f, scaleY = 1.0f;
-    if (surfAspect > videoAspect) scaleX = surfAspect / videoAspect; else scaleY = videoAspect / surfAspect;
+    if (tuning_.scaleMode == 2) {
+        // Stretch: edge-to-edge full panel fill, zero black bars, zero crop
+        scaleX = 1.0f;
+        scaleY = 1.0f;
+    } else if (tuning_.scaleMode == 1) {
+        // Fill (Crop): fills entire display while preserving aspect ratio
+        if (surfAspect > videoAspect) scaleY = videoAspect / surfAspect;
+        else scaleX = surfAspect / videoAspect;
+    } else {
+        // Fit (Original): preserves aspect ratio with letterbox/pillarbox
+        if (surfAspect > videoAspect) scaleX = surfAspect / videoAspect;
+        else scaleY = videoAspect / surfAspect;
+    }
+    const float zoomFactor = std::clamp(tuning_.zoom, 0.5f, 3.0f);
+    scaleX /= zoomFactor;
+    scaleY /= zoomFactor;
 
     DisplayPushParams dpc{};
     dpc.texelSize[0] = 1.0f / std::max(static_cast<float>(synthW_), 1.0f);

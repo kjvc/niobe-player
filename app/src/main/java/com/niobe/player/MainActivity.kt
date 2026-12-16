@@ -156,7 +156,7 @@ private fun NiobePhase3Screen(
         )
         if (meta.width == 0) {
             Column(modifier = Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("NIOBE PLAYER // PHASE 3 FP16", color = NiobeCyan, fontSize = 26.sp, fontWeight = FontWeight.Black, letterSpacing = 2.5.sp)
+                Text("NIOBE PLAYER // PHASE 3.1 FP16", color = NiobeCyan, fontSize = 26.sp, fontWeight = FontWeight.Black, letterSpacing = 2.5.sp)
                 Spacer(Modifier.height(6.dp))
                 Text("60 / 80 / 120 FPS Optical Flow • GPU Scene-Cut Guard • Shadow-Safe CAS", color = Color(0xFF90A4C4), fontSize = 13.sp)
                 Spacer(Modifier.height(20.dp))
@@ -168,7 +168,7 @@ private fun NiobePhase3Screen(
         if (showHud) {
             Column(modifier = Modifier.align(Alignment.TopStart).padding(12.dp).width(316.dp).clip(RoundedCornerShape(12.dp)).background(HudGlass).border(1.dp, NiobeBorder, RoundedCornerShape(12.dp)).padding(10.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("NIOBE v0.3 // FP16 HUD", color = NiobeCyan, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                    Text("NIOBE v0.3.1 // FP16 HUD", color = NiobeCyan, fontSize = 11.sp, fontWeight = FontWeight.Black)
                     Text(if (telemetry.flowValid) "FLOW ACTIVE" else if (telemetry.zeroCopyActive) "ZERO-COPY AHB" else "STANDBY", color = if (telemetry.flowValid || telemetry.zeroCopyActive) NiobeGreen else NiobeGold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(3.dp))
@@ -203,6 +203,17 @@ private fun NiobePhase3Screen(
                         }
                     }
                 }
+                HorizontalDivider(color = NiobeBorder)
+                Text("SCREEN SCALE & STRETCH", color = NiobeCyan, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                    VideoScaleMode.entries.forEach { sm ->
+                        val active = tuning.scaleMode == sm
+                        OutlinedButton(onClick = { tuning = tuning.copy(scaleMode = sm) }, modifier = Modifier.weight(1f).height(32.dp), contentPadding = PaddingValues(0.dp), colors = ButtonDefaults.outlinedButtonColors(containerColor = if (active) Color(0xFF063042) else Color.Transparent, contentColor = if (active) NiobeCyan else Color.White)) {
+                            Text(sm.label, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                }
+                OpticSlider("Zoom", tuning.zoom, 1.0f..2.0f) { tuning = tuning.copy(zoom = it) }
                 HorizontalDivider(color = NiobeBorder)
                 Text("SHARPNESS RETENTION & BOOST", color = NiobeCyan, fontSize = 10.sp, fontWeight = FontWeight.Black)
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
@@ -242,7 +253,18 @@ private fun NiobePhase3Screen(
                         IconButton(onClick = { onSeekUs((positionUs + 10_000_000L).coerceAtMost(dur)) }) { Icon(Icons.Default.Forward10, contentDescription = "+10s", tint = Color.White) }
                         Text("${formatTime(positionUs)} / ${formatTime(meta.durationUs)}  •  ${meta.title}", color = Color.White, fontSize = 12.sp, maxLines = 1)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { tuning = tuning.copy(scaleMode = tuning.scaleMode.next()) },
+                            modifier = Modifier.height(30.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (tuning.scaleMode != VideoScaleMode.FIT) Color(0xFF063042) else Color.Transparent,
+                                contentColor = if (tuning.scaleMode != VideoScaleMode.FIT) NiobeCyan else Color.White
+                            )
+                        ) {
+                            Text(tuning.scaleMode.label.uppercase(), fontSize = 10.sp, fontWeight = FontWeight.Black)
+                        }
                         IconButton(onClick = { openVideoLauncher.launch(arrayOf("video/*")) }) { Icon(Icons.Default.FolderOpen, contentDescription = "Open Video", tint = Color.White) }
                         IconButton(onClick = { showHud = !showHud }) { Icon(if (showHud) Icons.Default.Visibility else Icons.Default.VisibilityOff, contentDescription = "Toggle HUD", tint = if (showHud) NiobeCyan else Color.Gray) }
                         IconButton(onClick = { showOpticsDrawer = !showOpticsDrawer }) { Icon(Icons.Default.Tune, contentDescription = "Optics Drawer", tint = if (showOpticsDrawer) NiobeCyan else Color.Gray) }

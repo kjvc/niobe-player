@@ -13,8 +13,8 @@ android {
         applicationId = "com.niobe.player"
         minSdk = 31
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0-alpha-s12p-fp16"
+        versionCode = 4
+        versionName = "0.3.1-alpha-s12p-fp16"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

@@ -22,6 +22,8 @@ struct RenderTuning {
     float splitX = 0.50f;
     int32_t rotationDeg = 0;
     int32_t splitEnabled = 0;
+    int32_t scaleMode = 0; // 0 = Fit, 1 = Fill (Crop), 2 = Stretch
+    float zoom = 1.0f;
 };
 
 struct DisplayPushParams {

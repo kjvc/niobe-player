@@ -42,10 +42,18 @@ JNIEXPORT jboolean JNICALL Java_com_niobe_player_engine_NativeNiobeEngine_native
     if (!engine) return JNI_FALSE;
     return engine->rePresentCurrentFrame() ? JNI_TRUE : JNI_FALSE;
 }
-JNIEXPORT void JNICALL Java_com_niobe_player_engine_NativeNiobeEngine_nativeUpdateTuning(JNIEnv*, jobject, jlong handle, jint targetFps, jint sharpMode, jfloat casStrength, jfloat vibrance, jfloat saturation, jfloat contrast, jfloat blackFloor, jfloat splitX, jint rotationDeg, jboolean splitEnabled) {
+JNIEXPORT void JNICALL Java_com_niobe_player_engine_NativeNiobeEngine_nativeUpdateTuning(
+    JNIEnv*, jobject, jlong handle,
+    jint targetFps, jint sharpMode,
+    jfloat casStrength, jfloat vibrance, jfloat saturation, jfloat contrast, jfloat blackFloor,
+    jfloat splitX, jint rotationDeg, jboolean splitEnabled,
+    jint scaleMode, jfloat zoom) {
     auto* engine = reinterpret_cast<niobe::NiobeVulkanEngine*>(handle);
     if (!engine) return;
-    niobe::RenderTuning t{targetFps, sharpMode, casStrength, vibrance, saturation, contrast, blackFloor, splitX, rotationDeg, splitEnabled ? 1 : 0};
+    niobe::RenderTuning t{
+        targetFps, sharpMode, casStrength, vibrance, saturation, contrast, blackFloor,
+        splitX, rotationDeg, splitEnabled ? 1 : 0, scaleMode, zoom
+    };
     engine->updateTuning(t);
 }
 JNIEXPORT jstring JNICALL Java_com_niobe_player_engine_NativeNiobeEngine_nativeGetTelemetryJson(JNIEnv* env, jobject, jlong handle) {

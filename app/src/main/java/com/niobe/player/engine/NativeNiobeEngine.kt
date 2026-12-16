@@ -17,6 +17,17 @@ enum class SharpnessEngineMode(val id: Int, val label: String) {
     ENHANCE(2, "Add Sharp")
 }
 
+enum class VideoScaleMode(val id: Int, val label: String) {
+    FIT(0, "Fit"),
+    FILL(1, "Fill"),
+    STRETCH(2, "Stretch");
+
+    fun next(): VideoScaleMode {
+        val all = entries
+        return all[(ordinal + 1) % all.size]
+    }
+}
+
 data class OpticsTuning(
     val targetFps: TargetFpsMode = TargetFpsMode.FPS_120,
     val sharpMode: SharpnessEngineMode = SharpnessEngineMode.RETAIN,
@@ -27,7 +38,9 @@ data class OpticsTuning(
     val blackFloor: Float = -0.01f,
     val splitEnabled: Boolean = false,
     val splitX: Float = 0.50f,
-    val rotationDeg: Int = 0
+    val rotationDeg: Int = 0,
+    val scaleMode: VideoScaleMode = VideoScaleMode.FIT,
+    val zoom: Float = 1.0f
 )
 
 data class VulkanTelemetry(
@@ -62,8 +75,11 @@ class NativeNiobeEngine {
     fun rePresent(): Boolean = if (handle != 0L) nativeRePresent(handle) else false
     fun applyTuning(t: OpticsTuning) {
         if (handle != 0L) {
-            nativeUpdateTuning(handle, t.targetFps.fps, t.sharpMode.id, t.casStrength, t.vibrance,
-                               t.saturation, t.contrast, t.blackFloor, t.splitX, t.rotationDeg, t.splitEnabled)
+            nativeUpdateTuning(
+                handle, t.targetFps.fps, t.sharpMode.id, t.casStrength, t.vibrance,
+                t.saturation, t.contrast, t.blackFloor, t.splitX, t.rotationDeg, t.splitEnabled,
+                t.scaleMode.id, t.zoom
+            )
         }
     }
     fun readTelemetry(): VulkanTelemetry {
@@ -90,7 +106,12 @@ class NativeNiobeEngine {
     private external fun nativePushDecodedFrame(handle: Long, hwBuffer: HardwareBuffer, videoWidth: Int, videoHeight: Int): Boolean
     private external fun nativeRenderInterpolatedStep(handle: Long, timestep: Float): Boolean
     private external fun nativeRePresent(handle: Long): Boolean
-    private external fun nativeUpdateTuning(handle: Long, targetFps: Int, sharpMode: Int, casStrength: Float, vibrance: Float, saturation: Float, contrast: Float, blackFloor: Float, splitX: Float, rotationDeg: Int, splitEnabled: Boolean)
+    private external fun nativeUpdateTuning(
+        handle: Long, targetFps: Int, sharpMode: Int,
+        casStrength: Float, vibrance: Float, saturation: Float, contrast: Float, blackFloor: Float,
+        splitX: Float, rotationDeg: Int, splitEnabled: Boolean,
+        scaleMode: Int, zoom: Float
+    )
     private external fun nativeGetTelemetryJson(handle: Long): String
     private external fun nativeDestroy(handle: Long)
 }
